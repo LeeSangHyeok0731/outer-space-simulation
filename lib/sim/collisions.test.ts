@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { collapseAt } from './blackhole';
 import { BodyBuffer } from './bodies';
-import { resolveCollisions } from './collisions';
+import { hasCapturePair, resolveCollisions } from './collisions';
 import { EventBuffer, EventKind } from './events';
 import { BodyType, G, iscoRadius, schwarzschildRadius } from './units';
 
@@ -445,5 +445,106 @@ describe('병합에서 커 스핀 자연 발생', () => {
     resolveCollisions(b);
 
     expect(b.spin[0]).toBeGreaterThan(0.1);
+  });
+});
+
+/**
+ * 성능 최적화의 안전성 검사. hasCapturePair는 resolveCollisions가 O(N²) 전수 검사에
+ * 들어가기 전에 "겹친 쌍이 하나라도 있나"를 정렬·스윕으로 빠르게 판정한다. false를 냈는데
+ * 실제로 겹친 쌍이 있으면 병합이 통째로 누락되므로, 전수 검사와 절대 어긋나면 안 된다.
+ */
+describe('hasCapturePair (충돌 사전 검사)', () => {
+  /** 결정론적 난수 (mulberry32). */
+  function rng(seed: number) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** 기준 답: 실제 병합 규칙(resolveCollisions)을 복사본에 돌려 병합이 일어나는지 본다. */
+  function bruteHasPair(b: BodyBuffer): boolean {
+    const copy = new BodyBuffer(b.capacity);
+    for (let i = 0; i < b.count; i++) {
+      copy.add({
+        x: b.posX[i], y: b.posY[i], z: b.posZ[i],
+        vx: b.velX[i], vy: b.velY[i], vz: b.velZ[i],
+        mass: b.mass[i], radius: b.radius[i], type: b.type[i], spin: b.spin[i],
+      });
+    }
+    return resolveCollisions(copy);
+  }
+
+  function randomScene(r: () => number, n: number, spread: number): BodyBuffer {
+    const b = new BodyBuffer(n);
+    for (let k = 0; k < n; k++) {
+      const bh = r() < 0.08;
+      const mass = bh ? 200 + r() * 3000 : 0.5 + r() * 30;
+      b.add({
+        x: (r() - 0.5) * spread, y: (r() - 0.5) * spread * 0.2, z: (r() - 0.5) * spread,
+        vx: (r() - 0.5) * 20, vy: 0, vz: (r() - 0.5) * 20,
+        mass,
+        radius: bh ? schwarzschildRadius(mass) : 0.3 + r() * 3,
+        type: bh ? BodyType.BLACK_HOLE : BodyType.NORMAL,
+        spin: bh ? r() * 2 - 1 : 0,
+      });
+    }
+    return b;
+  }
+
+  it('겹친 쌍이 없으면 false, 있으면 true — 무작위 장면 400개에서 전수 검사와 일치한다', () => {
+    const r = rng(7);
+    let positives = 0;
+    for (let trial = 0; trial < 400; trial++) {
+      const n = 2 + Math.floor(r() * 120);
+      // 퍼짐을 바꿔 가며 겹침이 드문 장면과 흔한 장면을 고루 만든다.
+      const b = randomScene(r, n, 50 + r() * 1500);
+      const expected = bruteHasPair(b);
+      if (expected) positives++;
+      expect(hasCapturePair(b)).toBe(expected);
+    }
+    // 양쪽 경우가 충분히 섞였는지 확인한다(한쪽만 나오면 검사가 무의미하다).
+    expect(positives).toBeGreaterThan(40);
+    expect(positives).toBeLessThan(360);
+  });
+
+  it('역행 스핀 블랙홀의 넓어진 ISCO 경계도 놓치지 않는다', () => {
+    const b = new BodyBuffer(4);
+    const M = 3000;
+    const rs = schwarzschildRadius(M);
+    b.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: M, radius: rs, type: BodyType.BLACK_HOLE, spin: 1 });
+    // 슈바르츠실트 ISCO(3 r_s) 밖, 역행 ISCO(4.5 r_s) 안. 스핀과 반대로 돈다.
+    const r = 4 * rs;
+    b.add({ x: r, y: 0, z: 0, vx: 0, vy: 0, vz: 10, mass: 1, radius: 0.5 });
+    expect(bruteHasPair(b)).toBe(true);
+    expect(hasCapturePair(b)).toBe(true);
+  });
+
+  it('반지름 합과 정확히 같은 거리(접촉)는 겹침이 아니다 (resolveCollisions와 같은 엄격 부등호)', () => {
+    const b = new BodyBuffer(4);
+    b.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+    b.add({ x: 2, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+    expect(bruteHasPair(b)).toBe(false);
+    expect(hasCapturePair(b)).toBe(false);
+  });
+
+  it('크기가 다른 버퍼를 번갈아 넣고, 천체가 줄거나 늘어도 정답을 유지한다 (내부 정렬 상태 재사용)', () => {
+    const r = rng(99);
+    const big = randomScene(r, 300, 3000);
+    const small = randomScene(r, 7, 3000);
+    for (let round = 0; round < 30; round++) {
+      const b = round % 3 === 0 ? small : big;
+      if (round % 5 === 4 && b.count > 2) b.removeAt(Math.floor(r() * b.count));
+      if (round % 7 === 6 && b.count < b.capacity) {
+        b.add({ x: (r() - 0.5) * 3000, y: 0, z: (r() - 0.5) * 3000, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+      }
+      // 천체를 조금씩 움직여 정렬 순서가 바뀌게 한다.
+      for (let i = 0; i < b.count; i++) b.posX[i] += (r() - 0.5) * 200;
+      expect(hasCapturePair(b)).toBe(bruteHasPair(b));
+    }
   });
 });

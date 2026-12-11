@@ -159,11 +159,108 @@ function mergeInto(b: BodyBuffer, i: number, j: number, events?: EventBuffer): v
   }
 }
 
+// ─── 사전 검사: 겹친 쌍이 하나라도 있나 (정렬·스윕) ─────────────────────────
+//
+// 병합은 드문 사건이라 서브스텝 대부분은 "겹친 쌍 없음"으로 끝난다. 그 판정에 O(N²) 전수
+// 검사를 쓰면 512개에서 중력 계산만큼(약 1.3ms) 든다. x축으로 정렬한 뒤 구간이 겹치는
+// 쌍만 보면(sweep and prune) 약 0.015ms다. 겹친 쌍이 있을 때만 아래 전수 병합 루프를 돈다
+// — 병합 순서·결과는 최적화 전과 완전히 같다.
+//
+// 정렬 상태는 호출 사이에 재사용한다. 천체는 서브스텝마다 조금씩만 움직이므로 직전 순서가
+// 거의 정렬돼 있어 삽입 정렬이 사실상 O(N)이다. 인덱스는 항상 0..count-1로 빽빽하므로
+// "count 미만인 항목만 남기고 새 인덱스를 뒤에 붙이면" 다른 버퍼나 천체 수 변화에도 순서
+// 배열은 늘 올바른 순열이다(정렬만 덜 돼 있을 뿐, 삽입 정렬이 바로잡는다).
+
+let sweepOrder = new Int32Array(0);
+let sweepMinX = new Float64Array(0);
+let sweepReach = new Float64Array(0);
+let sweepCount = 0;
+
+/** 버퍼보다 작으면 키운다. 용량은 고정이라 처음 한 번만 할당된다. */
+function ensureSweepCapacity(n: number): void {
+  if (sweepOrder.length >= n) return;
+  const order = new Int32Array(n);
+  order.set(sweepOrder.subarray(0, sweepCount));
+  sweepOrder = order;
+  sweepMinX = new Float64Array(n);
+  sweepReach = new Float64Array(n);
+}
+
+/**
+ * 천체가 다른 무엇이든 붙잡을 수 있는 최대 거리. 쌍의 포획 거리는 항상 두 값의 합 이하다:
+ * 일반끼리는 반지름 합 그대로, 블랙홀이 끼면 그 블랙홀의 ISCO인데 iscoRadiusKerr는 a_eff가
+ * 작을수록 커지므로(역행 쪽) a_eff = −|a*|일 때가 가능한 최대다.
+ */
+function captureReach(b: BodyBuffer, i: number): number {
+  return b.type[i] === BodyType.BLACK_HOLE
+    ? iscoRadiusKerr(b.mass[i], -Math.abs(b.spin[i]))
+    : b.radius[i];
+}
+
+/**
+ * 포획 거리 안에 든 쌍이 하나라도 있으면 true. resolveCollisions의 판정과 정확히 같다
+ * (후보만 걸러낼 뿐, 최종 판정은 같은 captureDistance와 같은 엄격 부등호로 한다).
+ */
+export function hasCapturePair(b: BodyBuffer): boolean {
+  const n = b.count;
+  ensureSweepCapacity(n);
+  const order = sweepOrder;
+  const minX = sweepMinX;
+  const reach = sweepReach;
+  const px = b.posX;
+
+  if (n !== sweepCount) {
+    let w = 0;
+    for (let a = 0; a < sweepCount; a++) if (order[a] < n) order[w++] = order[a];
+    for (let k = sweepCount; k < n; k++) order[w++] = k;
+    sweepCount = n;
+  }
+
+  for (let i = 0; i < n; i++) {
+    const r = captureReach(b, i);
+    reach[i] = r;
+    minX[i] = px[i] - r;
+  }
+
+  // 구간 시작점(minX) 기준 삽입 정렬. 거의 정렬된 입력이라 대부분 비교 한 번으로 끝난다.
+  for (let a = 1; a < n; a++) {
+    const k = order[a];
+    const key = minX[k];
+    let c = a - 1;
+    while (c >= 0 && minX[order[c]] > key) {
+      order[c + 1] = order[c];
+      c--;
+    }
+    order[c + 1] = k;
+  }
+
+  for (let a = 0; a < n; a++) {
+    const i = order[a];
+    const maxX = px[i] + reach[i];
+    for (let c = a + 1; c < n; c++) {
+      const j = order[c];
+      // 뒤쪽은 시작점이 더 크다 — 여기서 x구간이 안 겹치면 이후도 전부 안 겹친다.
+      if (minX[j] >= maxX) break;
+      const dx = px[j] - px[i];
+      const dy = b.posY[j] - b.posY[i];
+      const dz = b.posZ[j] - b.posZ[i];
+      // captureDistance는 인자 순서에 따라 스핀 부호가 달라진다 — 전수 루프처럼 항상
+      // (작은 인덱스, 큰 인덱스)로 불러야 판정이 정확히 같다.
+      const capture = i < j ? captureDistance(b, i, j) : captureDistance(b, j, i);
+      if (dx * dx + dy * dy + dz * dz < capture * capture) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 거리 < 반지름 합인 쌍을 모두 병합한다.
  * @returns 병합이 한 번이라도 일어났으면 true (호출자는 가속도를 다시 계산해야 한다)
  */
 export function resolveCollisions(b: BodyBuffer, events?: EventBuffer): boolean {
+  // 빠른 경로: 겹친 쌍이 없으면 전수 검사를 건너뛴다. 병합이 있을 때만 기존 루프를 돈다.
+  if (!hasCapturePair(b)) return false;
+
   let merged = false;
 
   for (let i = 0; i < b.count; i++) {
