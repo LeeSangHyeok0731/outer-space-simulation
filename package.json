@@ -11,7 +11,8 @@
     "format": "eslint --fix .",
     "check-types": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "bench": "vite build --ssr bench/engine-bench.ts --outDir .perf/build --emptyOutDir --logLevel warn && node .perf/build/engine-bench.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",
@@ -34,6 +35,7 @@
     "eslint-config-next": "16.2.6",
     "tailwindcss": "^4",
     "typescript": "^5",
+    "vite": "8.1.4",
     "vitest": "^4.1.10"
   }
 }

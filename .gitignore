@@ -45,3 +45,7 @@ next-env.d.ts
 _workspace/
 _workspace_*/
 .superpowers/
+
+# 성능 측정 결과 (pnpm bench가 생성, 기계마다 값이 달라 커밋하지 않음)
+/PERFORMANCE.md
+/.perf/

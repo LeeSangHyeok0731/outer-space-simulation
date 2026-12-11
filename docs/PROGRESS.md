@@ -79,6 +79,7 @@ pnpm test         # 물리 엔진 Vitest (현재 211개 통과)
 pnpm check-types
 pnpm lint
 pnpm build
+pnpm bench        # 물리 성능 측정 → PERFORMANCE.md (첫 실행=기준선, 이후=비교. 결과는 gitignore)
 ```
 
 품질 게이트: 구현 후 `pnpm lint && pnpm check-types && pnpm build && pnpm test` + 실제 씬을 브라우저에서 확인.
