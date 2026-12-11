@@ -12,6 +12,17 @@ import { BodyType, iscoRadius, radiusFromMass, tidalRadius, TIDAL_FRAGMENTS } fr
 const FRAGMENT_SPACING_FACTOR = 2.5; // 파편 간격 = 이 값 × 파편 반지름 (방사 방향, >2.0 필수)
 const FRAGMENT_VEL_SPREAD = 0.6; // 오프셋 단위당 방사 속도 추가분(스트림 신장)
 
+/** 블랙홀 인덱스 모음. 용량이 고정이라 처음 한 번(또는 더 큰 버퍼를 만났을 때)만 할당된다. */
+let bhIndices = new Int32Array(0);
+
+/** 블랙홀 인덱스를 오름차순으로 bhIndices에 채우고 개수를 돌려준다. */
+function collectBlackHoles(b: BodyBuffer): number {
+  if (bhIndices.length < b.capacity) bhIndices = new Int32Array(b.capacity);
+  let n = 0;
+  for (let j = 0; j < b.count; j++) if (b.type[j] === BodyType.BLACK_HOLE) bhIndices[n++] = j;
+  return n;
+}
+
 /**
  * 조석 파괴. 블랙홀의 조석 반지름 r_t 안에 든 일반 천체를 N개 파편(DEBRIS)으로 부순다.
  *
@@ -25,6 +36,11 @@ export function resolveTidalDisruption(b: BodyBuffer, events?: EventBuffer): boo
   const N = TIDAL_FRAGMENTS;
   let changed = false;
 
+  // 블랙홀만 미리 모아 둔다(인덱스 오름차순 — "첫 번째로 조건을 만족하는 블랙홀" 규칙 유지).
+  // 전 천체를 짝지어 타입만 확인하던 O(N²) 루프가 O(N·블랙홀 수)가 되고, 블랙홀이 없으면 즉시 끝난다.
+  let bhCount = collectBlackHoles(b);
+  if (bhCount === 0) return false;
+
   let i = 0;
   while (i < b.count) {
     const t = b.type[i];
@@ -35,8 +51,8 @@ export function resolveTidalDisruption(b: BodyBuffer, events?: EventBuffer): boo
 
     // 이 천체를 부술 블랙홀을 찾는다(첫 번째로 조건을 만족하는 것).
     let bh = -1;
-    for (let j = 0; j < b.count; j++) {
-      if (b.type[j] !== BodyType.BLACK_HOLE) continue;
+    for (let k = 0; k < bhCount; k++) {
+      const j = bhIndices[k];
       const rt = tidalRadius(b.mass[i], b.mass[j]);
       if (rt <= iscoRadius(b.mass[j])) continue; // 찢을 껍질이 없다 — 통째 흡수하도록 둔다
       const dx = b.posX[i] - b.posX[j];
@@ -61,6 +77,8 @@ export function resolveTidalDisruption(b: BodyBuffer, events?: EventBuffer): boo
 
     fragment(b, i, bh, N, events);
     changed = true;
+    // removeAt이 마지막 원소를 i로 옮기므로 그게 블랙홀이었다면 인덱스가 바뀐다. 다시 모은다.
+    bhCount = collectBlackHoles(b);
     // i를 증가시키지 않는다: removeAt이 마지막 원소를 i로 옮겼으므로 그 자리를 다시 검사한다.
   }
 

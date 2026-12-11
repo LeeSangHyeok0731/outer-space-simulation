@@ -14,6 +14,27 @@ function makeScene(capacity = 64) {
 }
 
 describe('resolveTidalDisruption', () => {
+  it('파괴로 블랙홀의 인덱스가 바뀌어도 같은 호출 안에서 다음 천체를 계속 부순다', () => {
+    // 블랙홀을 맨 끝에 둔다. 0번 천체가 부서지면 removeAt(0)이 마지막 원소(블랙홀)를
+    // 0번 자리로 옮긴다 — 블랙홀 위치를 미리 모아 두는 최적화가 이걸 놓치면 1번 천체를 못 부순다.
+    const b = new BodyBuffer(64);
+    const rBody = radiusFromMass(20);
+    b.add({ x: 35, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 20, radius: rBody, type: BodyType.NORMAL });
+    b.add({ x: -35, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 20, radius: rBody, type: BodyType.NORMAL });
+    b.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 3000, radius: 9.6, type: BodyType.BLACK_HOLE });
+
+    expect(resolveTidalDisruption(b)).toBe(true);
+
+    let normal = 0;
+    let debris = 0;
+    for (let i = 0; i < b.count; i++) {
+      if (b.type[i] === BodyType.NORMAL) normal++;
+      if (b.type[i] === BodyType.DEBRIS) debris++;
+    }
+    expect(normal).toBe(0);
+    expect(debris).toBe(2 * TIDAL_FRAGMENTS);
+  });
+
   it('조석 띠 안의 천체를 N개 파편(DEBRIS)으로 부순다', () => {
     const b = makeScene();
     const rBody = radiusFromMass(20);
